@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'shoppingdosprecos@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'role', 'createdAt']) &&
+        data.uid is string && data.uid == adminId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.role == 'coordinator' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCategoryPair(category, categoryGroup) {
+      return (
+        (categoryGroup == 'mobilidade_hospitalar' && category in [
+          'cadeira_rodas',
+          'cadeira_higienica',
+          'muletas',
+          'andadores',
+          'cama_hospitalar',
+          'tipoia',
+          'bota_ortopedica'
+        ]) ||
+        (categoryGroup == 'protese_sob_medida' && category == 'protese_perna') ||
+        (categoryGroup == 'fraldas_geriatricas' && category == 'fraldas_geriatricas') ||
+        (categoryGroup == 'medicacoes' && category == 'medicacoes')
+      );
+    }
+
+    function isValidPhotoDataUrl(val) {
+      return val is string &&
+        val.size() >= 50 &&
+        val.size() <= 480000 &&
+        val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidCategoryFields(data) {
+      return (
+        (data.categoryGroup == 'mobilidade_hospitalar' &&
+          data.keys().hasAll(['fullAddress', 'phone', 'patientWeightKg', 'rgFrontPhotoDataUrl']) &&
+          data.fullAddress is string && data.fullAddress.size() >= 8 && data.fullAddress.size() <= 280 &&
+          data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 25 &&
+          (data.patientWeightKg is int || data.patientWeightKg is float) &&
+          data.patientWeightKg >= 10 && data.patientWeightKg <= 350 &&
+          isValidPhotoDataUrl(data.rgFrontPhotoDataUrl) &&
+          !('amputationTime' in data) &&
+          !('diaperSize' in data) &&
+          !('prescriptionPhotoDataUrl' in data)
+        ) ||
+        (data.categoryGroup == 'protese_sob_medida' &&
+          data.keys().hasAll(['phone', 'amputationTime']) &&
+          data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 25 &&
+          data.amputationTime is string && data.amputationTime.size() >= 2 && data.amputationTime.size() <= 100 &&
+          !('fullAddress' in data) &&
+          !('patientWeightKg' in data) &&
+          !('rgFrontPhotoDataUrl' in data) &&
+          !('diaperSize' in data) &&
+          !('prescriptionPhotoDataUrl' in data)
+        ) ||
+        (data.categoryGroup == 'fraldas_geriatricas' &&
+          data.keys().hasAll(['fullAddress', 'phone', 'diaperSize']) &&
+          data.fullAddress is string && data.fullAddress.size() >= 8 && data.fullAddress.size() <= 280 &&
+          data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 25 &&
+          data.diaperSize in ['P', 'M', 'G', 'GG', 'XG'] &&
+          !('patientWeightKg' in data) &&
+          !('rgFrontPhotoDataUrl' in data) &&
+          !('amputationTime' in data) &&
+          !('prescriptionPhotoDataUrl' in data)
+        ) ||
+        (data.categoryGroup == 'medicacoes' &&
+          data.keys().hasAll(['fullAddress', 'prescriptionPhotoDataUrl']) &&
+          data.fullAddress is string && data.fullAddress.size() >= 8 && data.fullAddress.size() <= 280 &&
+          (!('phone' in data) || (data.phone is string && data.phone.size() <= 25)) &&
+          isValidPhotoDataUrl(data.prescriptionPhotoDataUrl) &&
+          !('patientWeightKg' in data) &&
+          !('rgFrontPhotoDataUrl' in data) &&
+          !('amputationTime' in data) &&
+          !('diaperSize' in data)
+        )
+      );
+    }
+
+    function isValidAidRequest(data, requestId) {
+      return data.keys().hasAll([
+        'id',
+        'protocolCode',
+        'ownerId',
+        'requesterEmail',
+        'category',
+        'categoryGroup',
+        'status',
+        'fullName',
+        'notes',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'protocolCode',
+        'ownerId',
+        'requesterEmail',
+        'category',
+        'categoryGroup',
+        'status',
+        'fullName',
+        'fullAddress',
+        'phone',
+        'patientWeightKg',
+        'rgFrontPhotoDataUrl',
+        'amputationTime',
+        'diaperSize',
+        'prescriptionPhotoDataUrl',
+        'notes',
+        'adminNote',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.id is string && data.id == requestId && isValidId(data.id) &&
+      data.protocolCode is string && data.protocolCode.size() >= 8 && data.protocolCode.size() <= 24 &&
+      data.protocolCode.matches('^AMC-[0-9]{4}-[A-Z0-9]{4,8}$') &&
+      data.ownerId is string && isValidId(data.ownerId) &&
+      data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 160 &&
+      data.category is string && data.categoryGroup is string &&
+      isValidCategoryPair(data.category, data.categoryGroup) &&
+      data.status in ['recebido', 'em_analise', 'aprovado', 'entregue', 'pendencia'] &&
+      data.fullName is string && data.fullName.size() >= 3 && data.fullName.size() <= 120 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.adminNote is string && data.adminNote.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      isValidCategoryFields(data);
+    }
+
+    function hasImmutableRequestIdentity(inc, ex) {
+      return inc.id == ex.id &&
+        inc.protocolCode == ex.protocolCode &&
+        inc.ownerId == ex.ownerId &&
+        inc.requesterEmail == ex.requesterEmail &&
+        inc.category == ex.category &&
+        inc.categoryGroup == ex.categoryGroup &&
+        inc.createdAt == ex.createdAt;
+    }
+
+    // =========================================================================
+    // Collection: /admins/{adminId}
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // =========================================================================
+    // Collection: /requests/{requestId}
+    // =========================================================================
+    match /requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn() &&
+        (resource.data.ownerId == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(requestId) &&
+        isValidAidRequest(incoming(), requestId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().requesterEmail == request.auth.token.email &&
+        incoming().status == 'recebido' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(requestId) &&
+        isValidAidRequest(incoming(), requestId) &&
+        hasImmutableRequestIdentity(incoming(), existing()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt'])
+          ) ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status in ['recebido', 'pendencia'] &&
+            incoming().status == 'recebido' &&
+            incoming().adminNote == existing().adminNote &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'fullAddress',
+              'phone',
+              'patientWeightKg',
+              'rgFrontPhotoDataUrl',
+              'amputationTime',
+              'diaperSize',
+              'prescriptionPhotoDataUrl',
+              'notes',
+              'status',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(requestId) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && existing().status == 'recebido'));
+    }
+  }
+}
